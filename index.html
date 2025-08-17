@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ABM de Muestreo</title>
+  <style>
+    :root{
+      --bg: #f7f7fb;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #6b7280;
+      --primary: #2563eb;
+      --primary-weak: rgba(37, 99, 235, .1);
+      --border: #e5e7eb;
+      --shadow: 0 10px 25px rgba(2,6,23,.06);
+    }
+    [data-theme="dark"]{
+      --bg: #0b1020;
+      --card: #0f172a;
+      --text: #e5e7eb;
+      --muted: #9aa3b2;
+      --primary: #60a5fa;
+      --primary-weak: rgba(96, 165, 250, .15);
+      --border: #1f2937;
+      --shadow: 0 10px 25px rgba(0,0,0,.4);
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Inter,Arial;background:var(--bg);color:var(--text)}
+    header{
+      position:sticky;top:0;z-index:10;background:var(--card);border-bottom:1px solid var(--border);
+      display:flex;align-items:center;justify-content:space-between;padding:12px 16px;box-shadow:var(--shadow)
+    }
+    .brand{display:flex;gap:12px;align-items:center}
+    .logo{width:36px;height:36px;border-radius:12px;background:linear-gradient(135deg,var(--primary),#8b5cf6);box-shadow:var(--shadow)}
+    h1{font-size:18px;margin:0;font-weight:700}
+    .actions{display:flex;gap:8px;align-items:center}
+    .btn{appearance:none;border:1px solid var(--border);background:var(--card);color:var(--text);padding:8px 12px;border-radius:12px;cursor:pointer;transition:.2s;box-shadow:var(--shadow)}
+    .btn:hover{transform:translateY(-1px)}
+    .btn.primary{background:var(--primary);color:white;border-color:transparent}
+    .container{max-width:1200px;margin:18px auto;padding:0 16px}
+    .tabs{display:flex;gap:8px;flex-wrap:wrap}
+    .tab{padding:10px 14px;border:1px solid var(--border);border-radius:12px;background:var(--card);cursor:pointer}
+    .tab.active{background:var(--primary);color:#fff;border-color:transparent}
+    .grid{display:grid;gap:16px}
+    @media(min-width:900px){.grid-cols-2{grid-template-columns:1fr 1fr}}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;box-shadow:var(--shadow)}
+    .card h2{margin:0 0 10px;font-size:18px}
+    label{font-size:12px;color:var(--muted);display:block;margin-bottom:6px}
+    input,select{width:100%;padding:10px;border-radius:12px;border:1px solid var(--border);background:transparent;color:var(--text)}
+    table{width:100%;border-collapse:collapse;background:var(--card);overflow:hidden;border-radius:14px}
+    th,td{border-bottom:1px solid var(--border);padding:10px;text-align:left}
+    tr:hover td{background:var(--primary-weak)}
+    .row{display:grid;gap:10px}
+    @media(min-width:600px){.row.cols-2{grid-template-columns:1fr 1fr}.row.cols-3{grid-template-columns:repeat(3,1fr)}.row.cols-4{grid-template-columns:repeat(4,1fr)}}
+    .badge{display:inline-block;padding:4px 8px;border-radius:999px;background:var(--primary-weak);color:var(--text);font-size:12px}
+    .muted{color:var(--muted);font-size:12px}
+    .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+    .spacer{flex:1}
+    .table-scroll{overflow:auto}
+    .hint{font-size:12px;color:var(--muted);margin-top:6px}
+    canvas{width:100%;height:360px;display:block;background:var(--card);border:1px solid var(--border);border-radius:16px}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo" aria-hidden="true"></div>
+      <h1>ABM de Muestreo</h1>
+    </div>
+    <div class="actions">
+      <button id="themeToggle" class="btn" title="Modo claro/oscuro">🌙 Modo</button>
+      <button id="exportBtn" class="btn primary" title="Exportar todas las mediciones a Excel (CSV)">⬇️ Exportar</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <nav class="tabs" id="tabs"></nav>
+
+    <section id="view" class="grid" style="margin-top:12px"></section>
+  </div>
+
+  <script>
+  // ===== Utilidades de almacenamiento =====
+  const store = {
+    get(key, fallback){
+      try{ return JSON.parse(localStorage.getItem(key)) ?? fallback }catch{ return fallback }
+    },
+    set(key, value){ localStorage.setItem(key, JSON.stringify(value)); },
+  }
+
+  // Estructuras básicas
+  const db = {
+    variables: store.get('variables', []), // {id, nombre, unidad, limSup, limInf, objetivo}
+    puntos: store.get('puntos', []),       // {id, nombre}
+    modelos: store.get('modelos', []),     // {id, nombre, variables:[varId]}
+    muestras: store.get('muestras', []),   // {id, modeloId, nroPieza, fechaISO, valores: {varId: {puntoId: number}}}
+  }
+  const persist = () => {
+    store.set('variables', db.variables);
+    store.set('puntos', db.puntos);
+    store.set('modelos', db.modelos);
+    store.set('muestras', db.muestras);
+    render();
+  }
+  const uid = () => Math.random().toString(36).slice(2,9);
+
+  // ===== Navegación =====
+  const views = [
+    {id:'abm-variables', label:'ABM Variables', render: renderABMVariables},
+    {id:'abm-puntos', label:'ABM Puntos de Medición', render: renderABMPuntos},
+    {id:'abm-modelos', label:'ABM Modelos de Pieza', render: renderABMModelos},
+    {id:'abm-muestras', label:'ABM de Muestreos', render: renderABMMuestras},
+    {id:'registro', label:'Registro de Muestreo', render: renderRegistro},
+    {id:'analitica', label:'Información Gráfica', render: renderAnalitica},
+  ];
+  let currentView = views[0].id;
+
+  function renderTabs(){
+    const nav = document.getElementById('tabs');
+    nav.innerHTML = '';
+    views.forEach(v => {
+      const b = document.createElement('button');
+      b.className = 'tab' + (currentView===v.id?' active':'');
+      b.textContent = v.label;
+      b.onclick = () => { currentView = v.id; render(); };
+      nav.appendChild(b);
+    })
+  }
+
+  function render(){
+    renderTabs();
+    const section = document.getElementById('view');
+    section.innerHTML = '';
+    const view = views.find(v=>v.id===currentView);
+    view?.render(section);
+  }
+
+  // ===== Componentes auxiliares =====
+  function inputRow(labelText, inputEl){
+    const div = document.createElement('div');
+    const label = document.createElement('label');
+    label.textContent = labelText;
+    div.appendChild(label);
+    div.appendChild(inputEl);
+    return div;
+  }
+
+  function table(headers, rows){
+    const wrap = document.createElement('div');
+    wrap.className = 'table-scroll';
+    const t = document.createElement('table');
+    const thead = document.createElement('thead');
+    const trh = document.createElement('tr');
+    headers.forEach(h=>{
+      const th = document.createElement('th'); th.textContent = h; trh.appendChild(th);
+    })
+    thead.appendChild(trh); t.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    rows.forEach(r=>{
+      const tr = document.createElement('tr');
+      r.forEach(cell=>{
+        const td = document.createElement('td');
+        if(cell instanceof Node) td.appendChild(cell); else td.textContent = cell;
+        tr.appendChild(td);
+      })
+      tbody.appendChild(tr);
+    })
+    t.appendChild(tbody); wrap.appendChild(t); return wrap;
+  }
+
+  function pill(text){ const s = document.createElement('span'); s.className='badge'; s.textContent=text; return s; }
+
+  // ===== ABM Variables =====
+  function renderABMVariables(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Variables'; card.appendChild(h);
+
+    const form = document.createElement('div'); form.className='row cols-4';
+    const inNombre = document.createElement('input'); inNombre.placeholder='Ej: Diámetro';
+    const inUnidad = document.createElement('input'); inUnidad.placeholder='Ej: mm';
+    const inInf = document.createElement('input'); inInf.type='number'; inInf.step='any';
+    const inSup = document.createElement('input'); inSup.type='number'; inSup.step='any';
+    const inObj = document.createElement('input'); inObj.type='number'; inObj.step='any';
+
+    form.append(
+      inputRow('Nombre', inNombre),
+      inputRow('Unidad', inUnidad),
+      inputRow('Límite inferior', inInf),
+      inputRow('Límite superior', inSup),
+      inputRow('Objetivo', inObj),
+    );
+
+    const bt = document.createElement('button'); bt.className='btn primary'; bt.textContent='Agregar variable';
+    bt.onclick = () => {
+      if(!inNombre.value.trim()) return alert('Nombre requerido');
+      const v = {id: uid(), nombre: inNombre.value.trim(), unidad: inUnidad.value.trim(), limInf: numOrNull(inInf.value), limSup: numOrNull(inSup.value), objetivo: numOrNull(inObj.value)};
+      db.variables.push(v); persist();
+    }
+
+    card.appendChild(form); card.appendChild(bt);
+    root.appendChild(card);
+
+    // Tabla
+    const rows = db.variables.map(v=>{
+      const editBtn = document.createElement('button'); editBtn.className='btn'; editBtn.textContent='Editar';
+      editBtn.onclick = () => editVariable(v.id);
+      const delBtn = document.createElement('button'); delBtn.className='btn'; delBtn.textContent='Eliminar';
+      delBtn.onclick = () => { if(confirm('Eliminar variable?')){ db.variables = db.variables.filter(x=>x.id!==v.id); db.modelos.forEach(m=>m.variables = m.variables.filter(id=>id!==v.id)); db.muestras.forEach(m=>{ if(m.valores[v.id]) delete m.valores[v.id];}); persist(); } }
+      return [v.nombre, v.unidad || '-', safeNum(v.limInf), safeNum(v.limSup), safeNum(v.objetivo), actionGroup([editBtn, delBtn])]
+    })
+    root.appendChild(table(['Nombre','Unidad','Límite inf.','Límite sup.','Objetivo','Acciones'], rows));
+  }
+
+  function editVariable(id){
+    const v = db.variables.find(x=>x.id===id); if(!v) return;
+    const nombre = prompt('Nombre', v.nombre); if(nombre===null) return;
+    const unidad = prompt('Unidad', v.unidad||''); if(unidad===null) return;
+    const limInf = prompt('Límite inferior', v.limInf ?? ''); if(limInf===null) return;
+    const limSup = prompt('Límite superior', v.limSup ?? ''); if(limSup===null) return;
+    const objetivo = prompt('Objetivo', v.objetivo ?? ''); if(objetivo===null) return;
+    Object.assign(v, {nombre:nombre.trim(), unidad:unidad.trim(), limInf:numOrNull(limInf), limSup:numOrNull(limSup), objetivo:numOrNull(objetivo)});
+    persist();
+  }
+
+  // ===== ABM Puntos =====
+  function renderABMPuntos(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Puntos de medición'; card.appendChild(h);
+    const inNombre = document.createElement('input'); inNombre.placeholder='Ej: P1';
+    const add = document.createElement('button'); add.className='btn primary'; add.textContent='Agregar punto';
+    add.onclick=()=>{ if(!inNombre.value.trim()) return alert('Nombre requerido'); db.puntos.push({id:uid(), nombre:inNombre.value.trim()}); persist(); };
+
+    const row = document.createElement('div'); row.className='row cols-2';
+    row.append(inputRow('Nombre del punto', inNombre));
+    card.append(row, add); root.appendChild(card);
+
+    const rows = db.puntos.map(p=>{
+      const e = document.createElement('button'); e.className='btn'; e.textContent='Editar'; e.onclick=()=>{
+        const n = prompt('Nombre', p.nombre); if(n!==null){ p.nombre=n.trim(); persist(); }
+      };
+      const d = document.createElement('button'); d.className='btn'; d.textContent='Eliminar'; d.onclick=()=>{
+        if(confirm('Eliminar punto?')){ db.puntos = db.puntos.filter(x=>x.id!==p.id); db.muestras.forEach(m=>{ Object.values(m.valores).forEach(obj=>{ if(obj[p.id]!==undefined) delete obj[p.id]; })}); persist(); }
+      };
+      return [p.nombre, actionGroup([e,d])];
+    })
+    root.appendChild(table(['Punto','Acciones'], rows));
+  }
+
+  // ===== ABM Modelos =====
+  function renderABMModelos(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Modelos de pieza'; card.appendChild(h);
+
+    const inNombre = document.createElement('input'); inNombre.placeholder='Ej: Modelo A';
+    const selVars = document.createElement('select'); selVars.multiple=true; selVars.size=6;
+    refreshSelVars(selVars);
+
+    const add = document.createElement('button'); add.className='btn primary'; add.textContent='Agregar modelo';
+    add.onclick=()=>{
+      if(!inNombre.value.trim()) return alert('Nombre requerido');
+      const selected = Array.from(selVars.selectedOptions).map(o=>o.value);
+      db.modelos.push({id:uid(), nombre:inNombre.value.trim(), variables:selected}); persist();
+    }
+
+    const form = document.createElement('div'); form.className='row cols-2';
+    form.append(inputRow('Nombre del modelo', inNombre), inputRow('Variables a medir (Ctrl/Cmd para múltiples)', selVars));
+    card.append(form, add); root.appendChild(card);
+
+    const rows = db.modelos.map(m=>{
+      const e = document.createElement('button'); e.className='btn'; e.textContent='Editar'; e.onclick=()=>editModelo(m.id);
+      const d = document.createElement('button'); d.className='btn'; d.textContent='Eliminar'; d.onclick=()=>{ if(confirm('Eliminar modelo?')){ db.modelos = db.modelos.filter(x=>x.id!==m.id); db.muestras = db.muestras.filter(s=>s.modeloId!==m.id); persist(); } }
+      const varNames = m.variables.map(id=>db.variables.find(v=>v.id===id)?.nombre||'¿?').join(', ')||'—';
+      return [m.nombre, varNames, actionGroup([e,d])];
+    })
+    root.appendChild(table(['Modelo','Variables','Acciones'], rows));
+  }
+
+  function editModelo(id){
+    const m = db.modelos.find(x=>x.id===id); if(!m) return;
+    const nombre = prompt('Nombre', m.nombre); if(nombre===null) return;
+    // simple selector via prompt para variables
+    const all = db.variables.map(v=>`[${v.id}] ${v.nombre}`).join('\n');
+    const selected = prompt('IDs de variables separados por coma (ver lista):\n'+all, m.variables.join(','));
+    if(selected===null) return;
+    m.nombre = nombre.trim();
+    m.variables = selected.split(',').map(s=>s.trim()).filter(Boolean);
+    persist();
+  }
+
+  function refreshSelVars(sel){
+    sel.innerHTML='';
+    db.variables.forEach(v=>{
+      const o=document.createElement('option'); o.value=v.id; o.textContent=`${v.nombre} (${v.unidad||''})`; sel.appendChild(o);
+    })
+  }
+
+  // ===== ABM de Muestras (listar/editar/borrar) =====
+  function renderABMMuestras(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Muestras registradas'; card.appendChild(h);
+
+    const rows = db.muestras.slice().reverse().map(m=>{
+      const modelo = db.modelos.find(x=>x.id===m.modeloId)?.nombre || '—';
+      const fecha = new Date(m.fechaISO).toLocaleString();
+      const ver = document.createElement('button'); ver.className='btn'; ver.textContent='Ver'; ver.onclick=()=>alert(describeMuestra(m));
+      const del = document.createElement('button'); del.className='btn'; del.textContent='Eliminar'; del.onclick=()=>{ if(confirm('Eliminar muestra?')){ db.muestras = db.muestras.filter(x=>x.id!==m.id); persist(); } };
+      return [fecha, modelo, m.nroPieza, countValores(m)+' valores', actionGroup([ver,del])];
+    })
+
+    root.appendChild(table(['Fecha','Modelo','N° Pieza','Detalle','Acciones'], rows));
+    const hint = document.createElement('div'); hint.className='hint'; hint.textContent='Tip: usa la pestaña "Registro de Muestreo" para cargar nuevas mediciones.';
+    root.appendChild(hint);
+  }
+
+  function describeMuestra(m){
+    const lines = [];
+    lines.push(`Modelo: ${db.modelos.find(x=>x.id===m.modeloId)?.nombre||'—'}`);
+    lines.push(`Pieza: ${m.nroPieza}`);
+    lines.push(`Fecha: ${new Date(m.fechaISO).toLocaleString()}`);
+    Object.entries(m.valores).forEach(([varId, obj])=>{
+      const v = db.variables.find(x=>x.id===varId);
+      lines.push(`- ${v?.nombre||varId} (${v?.unidad||''}):`);
+      Object.entries(obj).forEach(([puntoId, val])=>{
+        const p = db.puntos.find(x=>x.id===puntoId);
+        lines.push(`   · ${p?.nombre||puntoId}: ${val}`);
+      })
+    })
+    return lines.join('\n');
+  }
+
+  function countValores(m){
+    let n=0; Object.values(m.valores).forEach(obj=>{ n+=Object.keys(obj).length }); return n;
+  }
+
+  // ===== Registro de Muestreo =====
+  function renderRegistro(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Registro de muestreo'; card.appendChild(h);
+
+    if(db.modelos.length===0 || db.variables.length===0 || db.puntos.length===0){
+      const p = document.createElement('p');
+      p.innerHTML = 'Para registrar, primero crea <b>Variables</b>, <b>Puntos</b> y al menos un <b>Modelo</b> con variables asociadas.';
+      card.appendChild(p); root.appendChild(card); return;
+    }
+
+    const selModelo = document.createElement('select');
+    db.modelos.forEach(m=>{ const o=document.createElement('option'); o.value=m.id; o.textContent=m.nombre; selModelo.appendChild(o); })
+
+    const inPieza = document.createElement('input'); inPieza.placeholder='Ej: 0001';
+
+    const bar = document.createElement('div'); bar.className='row cols-3';
+    bar.append(inputRow('Modelo', selModelo), inputRow('N° de pieza', inPieza));
+
+    const gridWrap = document.createElement('div');
+
+    function buildGrid(){
+      gridWrap.innerHTML='';
+      const modelo = db.modelos.find(m=>m.id===selModelo.value);
+      const headers = ['Variable / Punto', ...db.puntos.map(p=>p.nombre)];
+      const rows = modelo.variables.map(varId=>{
+        const v = db.variables.find(x=>x.id===varId);
+        const cells = [ `${v?.nombre||'¿?'} ${v?.unidad? '('+v.unidad+')':''}` ];
+        db.puntos.forEach(p=>{
+          const inp = document.createElement('input'); inp.type='number'; inp.step='any'; inp.placeholder='—'; inp.dataset.varId=varId; inp.dataset.puntoId=p.id; cells.push(inp);
+        })
+        return cells;
+      })
+      gridWrap.appendChild(table(headers, rows));
+    }
+
+    buildGrid(); selModelo.onchange = buildGrid;
+
+    const save = document.createElement('button'); save.className='btn primary'; save.textContent='Guardar muestreo';
+    save.onclick = () => {
+      const modeloId = selModelo.value; const nroPieza = inPieza.value.trim();
+      if(!modeloId) return alert('Selecciona un modelo');
+      if(!nroPieza) return alert('Ingresa N° de pieza');
+      const valores = {};
+      gridWrap.querySelectorAll('input[type="number"]').forEach(inp=>{
+        const v = inp.value.trim(); if(v==='') return; const varId = inp.dataset.varId; const puntoId = inp.dataset.puntoId;
+        if(!valores[varId]) valores[varId] = {};
+        valores[varId][puntoId] = Number(v);
+      })
+      if(Object.keys(valores).length===0) return alert('No hay valores cargados');
+      db.muestras.push({id:uid(), modeloId, nroPieza, fechaISO:new Date().toISOString(), valores});
+      persist();
+      alert('Muestreo guardado');
+      inPieza.value=''; gridWrap.querySelectorAll('input').forEach(i=>i.value='');
+    }
+
+    card.append(bar, gridWrap, save);
+    root.appendChild(card);
+  }
+
+  // ===== Analítica (Gráficos y métricas) =====
+  function renderAnalitica(root){
+    const card = document.createElement('div'); card.className='card';
+    const h = document.createElement('h2'); h.textContent='Información gráfica'; card.appendChild(h);
+
+    const selModelo = document.createElement('select');
+    const optAllM = document.createElement('option'); optAllM.value=''; optAllM.textContent='Todos los modelos'; selModelo.appendChild(optAllM);
+    db.modelos.forEach(m=>{ const o=document.createElement('option'); o.value=m.id; o.textContent=m.nombre; selModelo.appendChild(o); })
+
+    const selVar = document.createElement('select');
+    const optAllV = document.createElement('option'); optAllV.value=''; optAllV.textContent='Selecciona variable'; selVar.appendChild(optAllV);
+    db.variables.forEach(v=>{ const o=document.createElement('option'); o.value=v.id; o.textContent=v.nombre; selVar.appendChild(o); })
+
+    const selPunto = document.createElement('select');
+    const optAllP = document.createElement('option'); optAllP.value=''; optAllP.textContent='Todos los puntos'; selPunto.appendChild(optAllP);
+    db.puntos.forEach(p=>{ const o=document.createElement('option'); o.value=p.id; o.textContent=p.nombre; selPunto.appendChild(o); })
+
+    const totalMuestras = document.createElement('div'); totalMuestras.className='badge'; totalMuestras.textContent=`N° de muestras: ${db.muestras.length}`;
+
+    const toolbar = document.createElement('div'); toolbar.className='toolbar';
+    toolbar.append(inputRow('Modelo', selModelo), inputRow('Variable', selVar), inputRow('Punto', selPunto), totalMuestras);
+
+    const chart1 = document.createElement('canvas'); chart1.width=1000; chart1.height=360; chart1.id='chartControl';
+    const chart2 = document.createElement('canvas'); chart2.width=1000; chart2.height=360; chart2.id='chartHist';
+
+    card.append(toolbar, chart1, chart2);
+    root.appendChild(card);
+
+    function refresh(){
+      const modeloId = selModelo.value || null;
+      const varId = selVar.value || null;
+      const puntoId = selPunto.value || null;
+      drawCharts(modeloId, varId, puntoId);
+      totalMuestras.textContent = `N° de muestras: ${db.muestras.length}`;
+    }
+
+    selModelo.onchange = refresh; selVar.onchange=refresh; selPunto.onchange=refresh;
+    refresh();
+  }
+
+  function getSerie(modeloId, varId, puntoId){
+    // Devuelve {xs:[1..n], ys:[...], mean, sd}
+    const ys = [];
+    const xs = [];
+    const filtered = db.muestras.filter(m=> (modeloId? m.modeloId===modeloId : true));
+    let idx=0;
+    filtered.sort((a,b)=> new Date(a.fechaISO)-new Date(b.fechaISO));
+    filtered.forEach(m=>{
+      if(!varId){ return; }
+      const v = m.valores[varId]; if(!v) return;
+      if(puntoId){ if(v[puntoId]!==undefined){ ys.push(Number(v[puntoId])); xs.push(++idx); } }
+      else { Object.values(v).forEach(val=>{ ys.push(Number(val)); xs.push(++idx); }); }
+    })
+    const mean = ys.length? ys.reduce((a,b)=>a+b,0)/ys.length : 0;
+    const sd = ys.length>1? Math.sqrt(ys.reduce((s,y)=>s+(y-mean)**2,0)/(ys.length-1)) : 0;
+    return {xs, ys, mean, sd};
+  }
+
+  function drawCharts(modeloId, varId, puntoId){
+    drawControlChart('chartControl', modeloId, varId, puntoId);
+    drawHistogram('chartHist', modeloId, varId, puntoId);
+  }
+
+  function drawControlChart(canvasId, modeloId, varId, puntoId){
+    const c = document.getElementById(canvasId); const ctx = c.getContext('2d');
+    ctx.clearRect(0,0,c.width,c.height);
+    // marco
+    ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue('--border');
+    ctx.strokeRect(40,20,c.width-60,c.height-60);
+
+    const {xs, ys, mean, sd} = getSerie(modeloId, varId, puntoId);
+    const title = `Gráfico de Control${varId? ' – '+(db.variables.find(v=>v.id===varId)?.nombre||''):''}`;
+    drawTitle(ctx, title, 18, 16);
+    if(ys.length===0){ drawCentered(ctx, 'No hay datos para los filtros seleccionados'); return; }
+
+    const left=40, top=20, right=c.width-20, bottom=c.height-40, w=right-left, h=bottom-top;
+    const min = Math.min(...ys, mean-3*sd);
+    const max = Math.max(...ys, mean+3*sd);
+    const yScale = (value)=> bottom - ( (value - min) / (max-min || 1) ) * h;
+    // ejes
+    ctx.strokeStyle = '#888'; ctx.lineWidth = 1;
+    // eje x
+    ctx.beginPath(); ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); ctx.stroke();
+    // eje y
+    ctx.beginPath(); ctx.moveTo(left, bottom); ctx.lineTo(left, top); ctx.stroke();
+
+    // líneas de control
+    const meanY = yScale(mean), uclY = yScale(mean + 3*sd), lclY = yScale(mean - 3*sd);
+    drawHLine(ctx, meanY, 'Media');
+    drawHLine(ctx, uclY, 'UCL (+3σ)');
+    drawHLine(ctx, lclY, 'LCL (−3σ)');
+
+    // serie
+    ctx.beginPath(); ctx.lineWidth=2; ctx.strokeStyle = getVarColor();
+    xs.forEach((x,i)=>{
+      const px = left + (i/(xs.length-1||1))*w;
+      const py = yScale(ys[i]);
+      if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    })
+    ctx.stroke();
+
+    // puntos
+    ctx.fillStyle = getVarColor();
+    xs.forEach((x,i)=>{
+      const px = left + (i/(xs.length-1||1))*w;
+      const py = yScale(ys[i]);
+      ctx.beginPath(); ctx.arc(px,py,3,0,Math.PI*2); ctx.fill();
+    })
+
+    // etiquetas eje y
+    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--muted');
+    ctx.font = '12px system-ui';
+    const ticks = 5;
+    for(let t=0;t<=ticks;t++){
+      const v = min + (t/ticks)*(max-min);
+      const y = yScale(v); ctx.fillText(formatNumber(v), 4, y+4);
+      ctx.strokeStyle = 'rgba(0,0,0,0.06)'; ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+    }
+  }
+
+  function drawHistogram(canvasId, modeloId, varId, puntoId){
+    const c = document.getElementById(canvasId); const ctx = c.getContext('2d');
+    ctx.clearRect(0,0,c.width,c.height);
+
+    const {ys, mean, sd} = getSerie(modeloId, varId, puntoId);
+    const title = `Histograma & Curva Normal${varId? ' – '+(db.variables.find(v=>v.id===varId)?.nombre||''):''}`;
+    drawTitle(ctx, title, 18, 16);
+    if(ys.length===0){ drawCentered(ctx, 'No hay datos para los filtros seleccionados'); return; }
+
+    const left=40, top=20, right=c.width-20, bottom=c.height-40, w=right-left, h=bottom-top;
+    // bins
+    const bins = Math.max(5, Math.ceil(Math.sqrt(ys.length)));
+    const min = Math.min(...ys); const max = Math.max(...ys);
+    const binW = (max-min || 1)/bins; const counts = new Array(bins).fill(0);
+    ys.forEach(v=>{ let i = Math.floor((v-min)/binW); if(i>=bins) i=bins-1; if(i<0) i=0; counts[i]++; })
+    const maxCount = Math.max(...counts);
+
+    // ejes
+    ctx.strokeStyle = '#888'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(left, bottom); ctx.lineTo(right, bottom); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(left, bottom); ctx.lineTo(left, top); ctx.stroke();
+
+    // barras
+    counts.forEach((cCount, i)=>{
+      const x = left + (i/bins)*w; const barW = w/bins - 2;
+      const barH = (cCount/maxCount || 0)* (h*0.9);
+      ctx.fillStyle = getVarColor(0.6);
+      ctx.fillRect(x+1, bottom - barH, barW, barH);
+    })
+
+    // curva normal
+    if(sd>0){
+      ctx.beginPath(); ctx.lineWidth=2; ctx.strokeStyle = getVarColor();
+      for(let i=0;i<=200;i++){
+        const xVal = min + (i/200)*(max-min);
+        const yNorm = normalPDF(xVal, mean, sd);
+        const yScaled = bottom - yNorm / maxNormal(min,max,mean,sd) * (h*0.9);
+        const x = left + ( (xVal-min) / (max-min || 1) ) * w;
+        if(i===0) ctx.moveTo(x,yScaled); else ctx.lineTo(x,yScaled);
+      }
+      ctx.stroke();
+    }
+
+    // etiquetas eje x (min/mean/max)
+    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--muted');
+    ctx.font='12px system-ui';
+    ctx.fillText(formatNumber(min), left, bottom+14);
+    ctx.fillText('μ '+formatNumber(mean), left + ( (mean-min)/(max-min||1) )*w - 10, bottom+14);
+    ctx.fillText(formatNumber(max), right-40, bottom+14);
+  }
+
+  // ===== Exportar a CSV (Excel) =====
+  function exportCSV(){
+    const rows = [];
+    rows.push(['Fecha','Modelo','NroPieza','Variable','Unidad','Punto','Valor']);
+    db.muestras.forEach(m=>{
+      const modelo = db.modelos.find(x=>x.id===m.modeloId)?.nombre||'';
+      Object.entries(m.valores).forEach(([varId, obj])=>{
+        const v = db.variables.find(x=>x.id===varId);
+        Object.entries(obj).forEach(([puntoId, val])=>{
+          const p = db.puntos.find(x=>x.id===puntoId);
+          rows.push([m.fechaISO, modelo, m.nroPieza, v?.nombre||varId, v?.unidad||'', p?.nombre||puntoId, val]);
+        })
+      })
+    })
+    const csv = rows.map(r=> r.map(x=>`"${String(x).replaceAll('"','""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'mediciones.csv'; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // ===== Helpers de dibujo =====
+  function drawTitle(ctx, text, x, y){
+    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--text');
+    ctx.font='16px system-ui';
+    ctx.fillText(text, x, y);
+  }
+  function drawCentered(ctx, text){
+    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--muted');
+    ctx.font='14px system-ui';
+    ctx.textAlign='center'; ctx.fillText(text, ctx.canvas.width/2, ctx.canvas.height/2); ctx.textAlign='left';
+  }
+  function drawHLine(ctx, y, label){
+    ctx.strokeStyle = 'rgba(0,0,0,0.15)'; ctx.setLineDash([4,4]); ctx.beginPath(); ctx.moveTo(40,y); ctx.lineTo(ctx.canvas.width-20,y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--muted'); ctx.font='12px system-ui'; ctx.fillText(label, ctx.canvas.width-80, y-6);
+  }
+  function normalPDF(x, mu, sigma){ const a = 1/(sigma*Math.sqrt(2*Math.PI)); return a * Math.exp(-0.5*((x-mu)/sigma)**2); }
+  function maxNormal(min,max,mu,sigma){
+    // máximo de la normal en el rango (aprox en mu)
+    const peak = normalPDF(mu, mu, sigma);
+    // si mu está fuera, toma extremos
+    if(mu<min) return Math.max(normalPDF(min,mu,sigma), normalPDF(max,mu,sigma));
+    if(mu>max) return Math.max(normalPDF(min,mu,sigma), normalPDF(max,mu,sigma));
+    return peak;
+  }
+  function getVarColor(alpha=1){
+    // derivar un color del tema primario
+    const c = getComputedStyle(document.body).getPropertyValue('--primary');
+    // intentar parsear rgb o hex
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.fillStyle = c.trim(); const rgb = ctx.fillStyle; // normalizado
+    if(rgb.startsWith('rgb')){
+      const nums = rgb.match(/\d+/g).map(Number);
+      return `rgba(${nums[0]},${nums[1]},${nums[2]},${alpha})`;
+    }
+    return c; // fallback
+  }
+  function actionGroup(btns){ const d=document.createElement('div'); d.style.display='flex'; d.style.gap='8px'; btns.forEach(b=>d.appendChild(b)); return d; }
+  function numOrNull(v){ const n=Number(v); return Number.isFinite(n)? n : null; }
+  function safeNum(v){ return (v===null||v===undefined||v==='')? '—' : String(v); }
+  function formatNumber(n){ if(!isFinite(n)) return '—'; const s = Math.abs(n) >= 1000? 0 : 3; return Number(n).toFixed(s).replace(/\.?0+$/,''); }
+
+  // ===== Tema =====
+  const themeBtn = document.getElementById('themeToggle');
+  function applyTheme(){ document.documentElement.setAttribute('data-theme', store.get('theme','light')); }
+  themeBtn.onclick = ()=>{ const t = store.get('theme','light')==='light'?'dark':'light'; store.set('theme',t); applyTheme(); };
+  applyTheme();
+
+  // ===== Export =====
+  document.getElementById('exportBtn').onclick = exportCSV;
+
+  // Primera render
+  render();
+
+  // Datos demo (opcional, una sola vez)
+  if(db.variables.length===0 && db.puntos.length===0 && db.modelos.length===0 && db.muestras.length===0){
+    db.variables.push({id:uid(), nombre:'Diámetro', unidad:'mm', limInf:9.8, limSup:10.2, objetivo:10});
+    db.variables.push({id:uid(), nombre:'Peso', unidad:'g', limInf:98, limSup:102, objetivo:100});
+    db.puntos.push({id:uid(), nombre:'P1'}); db.puntos.push({id:uid(), nombre:'P2'}); db.puntos.push({id:uid(), nombre:'P3'});
+    db.modelos.push({id:uid(), nombre:'Modelo A', variables:[db.variables[0].id, db.variables[1].id]});
+    // muestra demo
+    const valores = {}; valores[db.variables[0].id] = {}; valores[db.variables[1].id] = {};
+    db.puntos.forEach((p,i)=>{ valores[db.variables[0].id][p.id] = 10 + (Math.random()*0.3-0.15); valores[db.variables[1].id][p.id] = 100 + (Math.random()*3-1.5); })
+    db.muestras.push({id:uid(), modeloId:db.modelos[0].id, nroPieza:'0001', fechaISO:new Date().toISOString(), valores});
+    persist();
+  }
+  </script>
+</body>
+</html>
